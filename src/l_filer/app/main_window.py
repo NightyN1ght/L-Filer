@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
@@ -8,9 +11,10 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QWidget,
 )
-from PySide6.QtCore import Qt
 
 from l_filer.core.module_manager import ModuleManager
+
+log = logging.getLogger(__name__)
 
 MODULE_ID_ROLE = Qt.ItemDataRole.UserRole
 
@@ -58,6 +62,7 @@ class MainWindow(QMainWindow):
             try:
                 widget = module.create_widget()
             except Exception:
+                log.exception("create_widget a échoué pour %s", module_id)
                 return
             self._widgets[module_id] = widget
             self.stack.addWidget(widget)

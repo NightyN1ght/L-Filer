@@ -1,6 +1,12 @@
 import os
 
-from l_filer.services.filesystem.duplicates import PARTIAL_SIZE, find_duplicates
+import pytest
+
+from l_filer.services.filesystem.duplicates import (
+    PARTIAL_SIZE,
+    ScanCancelled,
+    find_duplicates,
+)
 
 
 def write(path, data: bytes):
@@ -56,3 +62,10 @@ def test_wasted_space(tmp_path):
         write(tmp_path / f"{n}.txt", b"12345")
     group = find_duplicates([tmp_path]).groups[0]
     assert group.wasted == 10
+
+
+def test_cancel_stops_scan(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"hello")
+    (tmp_path / "b.txt").write_bytes(b"hello")
+    with pytest.raises(ScanCancelled):
+        find_duplicates([tmp_path], should_cancel=lambda: True)
