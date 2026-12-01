@@ -1,3 +1,2 @@
 # L-Filer
-une application Windows et Linux 100% open source, donnant l'accès à des modules gérable indépendamment et par la communauté 
-Exemple de modules :
+L-Filer : une boîte à outils modulaire et accessible aux débutants, conçue pour ajouter, créer et retirer des fonctionnalités à la carte (organisation, doublons, backup…).
