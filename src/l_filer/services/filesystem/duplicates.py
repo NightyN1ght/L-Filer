@@ -52,6 +52,7 @@ def _hash_file(path: Path, limit: int | None = None) -> bytes:
 def find_duplicates(
     roots: Iterable[Path],
     min_size: int = 1,
+    skip_hidden: bool = False,
     should_cancel: Callable[[], bool] = lambda: False,
     on_progress: Callable[[str, int], None] | None = None,
 ) -> ScanResult:
@@ -68,7 +69,10 @@ def find_duplicates(
     seen_inodes: set[tuple[int, int]] = set()
     count = 0
     for root in roots:
-        for dirpath, _dirs, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            if skip_hidden:
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                filenames = [n for n in filenames if not n.startswith(".")]
             for name in filenames:
                 path = Path(dirpath) / name
                 try:

@@ -69,3 +69,11 @@ def test_cancel_stops_scan(tmp_path):
     (tmp_path / "b.txt").write_bytes(b"hello")
     with pytest.raises(ScanCancelled):
         find_duplicates([tmp_path], should_cancel=lambda: True)
+
+
+def test_skip_hidden(tmp_path):
+    write(tmp_path / "a.txt", b"hello")
+    write(tmp_path / ".cache" / "b.txt", b"hello")
+    write(tmp_path / ".c.txt", b"hello")
+    assert find_duplicates([tmp_path], skip_hidden=True).groups == []
+    assert len(find_duplicates([tmp_path]).groups) == 1

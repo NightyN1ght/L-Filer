@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -39,9 +40,10 @@ class ScanThread(QThread):
     cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, roots: list[Path]) -> None:
+    def __init__(self, roots: list[Path], skip_hidden: bool) -> None:
         super().__init__()
         self._roots = roots
+        self._skip_hidden = skip_hidden
         self._last_emit = 0.0
 
     def _on_progress(self, stage: str, count: int) -> None:
@@ -54,6 +56,7 @@ class ScanThread(QThread):
         try:
             result = find_duplicates(
                 self._roots,
+                skip_hidden=self._skip_hidden,
                 should_cancel=self.isInterruptionRequested,
                 on_progress=self._on_progress,
             )
@@ -73,10 +76,14 @@ class DuplicateFinderWidget(QWidget):
         self._groups: list[DuplicateGroup] = []
 
         self.folder_label = QLabel(str(self._folder))
+        self.hidden_check = QCheckBox("Ignorer les fichiers cachés")
+        self.hidden_check.setChecked(True)
         self.choose_btn = QPushButton("Choisir un dossier…")
         self.scan_btn = QPushButton("Scanner")
         self.cancel_btn = QPushButton("Annuler")
         self.cancel_btn.setEnabled(False)
+        self.auto_btn = QPushButton("Cocher tout sauf le premier")
+        self.auto_btn.setEnabled(False)
         self.trash_btn = QPushButton("Mettre à la corbeille")
         self.trash_btn.setEnabled(False)
         self.status = QLabel("Prêt")
@@ -86,12 +93,14 @@ class DuplicateFinderWidget(QWidget):
 
         top = QHBoxLayout()
         top.addWidget(self.folder_label, 1)
+        top.addWidget(self.hidden_check)
         top.addWidget(self.choose_btn)
         top.addWidget(self.scan_btn)
         top.addWidget(self.cancel_btn)
 
         bottom = QHBoxLayout()
         bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.auto_btn)
         bottom.addWidget(self.trash_btn)
 
         layout = QVBoxLayout(self)
@@ -102,6 +111,7 @@ class DuplicateFinderWidget(QWidget):
         self.choose_btn.clicked.connect(self._choose_folder)
         self.scan_btn.clicked.connect(self._start_scan)
         self.cancel_btn.clicked.connect(self._cancel_scan)
+        self.auto_btn.clicked.connect(self._select_all_but_first)
         self.trash_btn.clicked.connect(self._trash_selected)
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
@@ -112,17 +122,20 @@ class DuplicateFinderWidget(QWidget):
             self.folder_label.setText(folder)
 
     def _set_scanning(self, scanning: bool) -> None:
+        has_groups = bool(self._groups)
         self.scan_btn.setEnabled(not scanning)
         self.choose_btn.setEnabled(not scanning)
+        self.hidden_check.setEnabled(not scanning)
         self.cancel_btn.setEnabled(scanning)
-        self.trash_btn.setEnabled(not scanning and bool(self._groups))
+        self.auto_btn.setEnabled(not scanning and has_groups)
+        self.trash_btn.setEnabled(not scanning and has_groups)
 
     def _start_scan(self) -> None:
         self.tree.clear()
         self._groups = []
         self.status.setText("Scan en cours…")
         self._set_scanning(True)
-        self._thread = ScanThread([self._folder])
+        self._thread = ScanThread([self._folder], self.hidden_check.isChecked())
         self._thread.progress.connect(lambda stage, n: self.status.setText(f"{stage}… {n or ''}"))
         self._thread.done.connect(self._on_done)
         self._thread.cancelled.connect(lambda: self._finish("Scan annulé"))
@@ -159,6 +172,13 @@ class DuplicateFinderWidget(QWidget):
                 parent.addChild(child)
             self.tree.addTopLevelItem(parent)
             parent.setExpanded(True)
+
+    def _select_all_but_first(self) -> None:
+        for i in range(self.tree.topLevelItemCount()):
+            parent = self.tree.topLevelItem(i)
+            for j in range(parent.childCount()):
+                state = Qt.CheckState.Unchecked if j == 0 else Qt.CheckState.Checked
+                parent.child(j).setCheckState(0, state)
 
     def _checked_paths(self) -> set[Path]:
         checked: set[Path] = set()
