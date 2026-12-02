@@ -3,12 +3,13 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -16,7 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from l_filer.services.filesystem.duplicates import ScanCancelled, find_duplicates
+from l_filer.services.filesystem.duplicates import (
+    DuplicateGroup,
+    ScanCancelled,
+    find_duplicates,
+)
+from l_filer.services.filesystem.trash import UnsafeSelection, trash_files
 
 
 def human_size(n: float) -> str:
@@ -64,12 +70,15 @@ class DuplicateFinderWidget(QWidget):
         super().__init__()
         self._folder = Path.home()
         self._thread: ScanThread | None = None
+        self._groups: list[DuplicateGroup] = []
 
         self.folder_label = QLabel(str(self._folder))
         self.choose_btn = QPushButton("Choisir un dossier…")
         self.scan_btn = QPushButton("Scanner")
         self.cancel_btn = QPushButton("Annuler")
         self.cancel_btn.setEnabled(False)
+        self.trash_btn = QPushButton("Mettre à la corbeille")
+        self.trash_btn.setEnabled(False)
         self.status = QLabel("Prêt")
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Fichier", "Taille"])
@@ -81,14 +90,19 @@ class DuplicateFinderWidget(QWidget):
         top.addWidget(self.scan_btn)
         top.addWidget(self.cancel_btn)
 
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.status, 1)
+        bottom.addWidget(self.trash_btn)
+
         layout = QVBoxLayout(self)
         layout.addLayout(top)
-        layout.addWidget(self.status)
         layout.addWidget(self.tree, 1)
+        layout.addLayout(bottom)
 
         self.choose_btn.clicked.connect(self._choose_folder)
         self.scan_btn.clicked.connect(self._start_scan)
         self.cancel_btn.clicked.connect(self._cancel_scan)
+        self.trash_btn.clicked.connect(self._trash_selected)
         QApplication.instance().aboutToQuit.connect(self.shutdown)
 
     def _choose_folder(self) -> None:
@@ -101,9 +115,11 @@ class DuplicateFinderWidget(QWidget):
         self.scan_btn.setEnabled(not scanning)
         self.choose_btn.setEnabled(not scanning)
         self.cancel_btn.setEnabled(scanning)
+        self.trash_btn.setEnabled(not scanning and bool(self._groups))
 
     def _start_scan(self) -> None:
         self.tree.clear()
+        self._groups = []
         self.status.setText("Scan en cours…")
         self._set_scanning(True)
         self._thread = ScanThread([self._folder])
@@ -122,17 +138,70 @@ class DuplicateFinderWidget(QWidget):
         self._set_scanning(False)
 
     def _on_done(self, result) -> None:
-        for group in result.groups:
+        self._groups = result.groups
+        self._show_groups()
+        wasted = sum(g.wasted for g in self._groups)
+        msg = f"{len(self._groups)} groupes de doublons, {human_size(wasted)} récupérables"
+        if result.errors:
+            msg += f" ({len(result.errors)} fichiers illisibles)"
+        self._finish(msg)
+
+    def _show_groups(self) -> None:
+        self.tree.clear()
+        for group in self._groups:
             parent = QTreeWidgetItem(
                 [f"{len(group.files)} fichiers identiques", human_size(group.size)]
             )
             for path in group.files:
-                parent.addChild(QTreeWidgetItem([str(path), human_size(group.size)]))
+                child = QTreeWidgetItem([str(path), human_size(group.size)])
+                child.setFlags(child.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                child.setCheckState(0, Qt.CheckState.Unchecked)
+                parent.addChild(child)
             self.tree.addTopLevelItem(parent)
-        wasted = sum(g.wasted for g in result.groups)
-        msg = f"{len(result.groups)} groupes de doublons, {human_size(wasted)} récupérables"
+            parent.setExpanded(True)
+
+    def _checked_paths(self) -> set[Path]:
+        checked: set[Path] = set()
+        for i in range(self.tree.topLevelItemCount()):
+            parent = self.tree.topLevelItem(i)
+            for j in range(parent.childCount()):
+                child = parent.child(j)
+                if child.checkState(0) == Qt.CheckState.Checked:
+                    checked.add(Path(child.text(0)))
+        return checked
+
+    def _trash_selected(self) -> None:
+        selected = self._checked_paths()
+        if not selected:
+            self.status.setText("Aucun fichier coché")
+            return
+
+        answer = QMessageBox.question(
+            self,
+            "Confirmer",
+            f"Envoyer {len(selected)} fichier(s) à la corbeille ?\n"
+            "Ils pourront être restaurés depuis la corbeille.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            result = trash_files(self._groups, selected)
+        except UnsafeSelection as exc:
+            QMessageBox.warning(self, "Sélection refusée", str(exc))
+            return
+
+        trashed = set(result.trashed)
+        remaining = [
+            DuplicateGroup(size=g.size, files=[p for p in g.files if p not in trashed])
+            for g in self._groups
+        ]
+        self._groups = [g for g in remaining if len(g.files) >= 2]
+        self._show_groups()
+
+        msg = f"{len(result.trashed)} fichier(s) envoyé(s) à la corbeille"
         if result.errors:
-            msg += f" ({len(result.errors)} fichiers illisibles)"
+            msg += f", {len(result.errors)} erreur(s)"
         self._finish(msg)
 
     def shutdown(self) -> None:
