@@ -3,8 +3,11 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -12,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from l_filer.app.modules_dialog import ModulesDialog
 from l_filer.core.module_manager import ModuleManager
 
 log = logging.getLogger(__name__)
@@ -32,6 +36,10 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(220)
         self.stack = QStackedWidget()
 
+        self.placeholder = QLabel("Aucun module actif.\nParamètres → Gérer les modules…")
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.stack.addWidget(self.placeholder)
+
         central = QWidget()
         layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -39,31 +47,86 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
 
-        self._populate()
-        self.sidebar.currentItemChanged.connect(self._on_selection)
-        if self.sidebar.count():
-            self.sidebar.setCurrentRow(0)
+        self._build_menu()
 
-    def _populate(self) -> None:
+        for module in self.manager.modules:  # tout est activé au démarrage
+            self.manager.enable(module.info.id)
+
+        self.sidebar.currentItemChanged.connect(self._on_selection)
+        self._refresh_sidebar()
+
+    def _build_menu(self) -> None:
+        settings_menu = self.menuBar().addMenu("Paramètres")
+        action = QAction("Gérer les modules…", self)
+        action.setShortcut(QKeySequence("Ctrl+M"))
+        action.triggered.connect(self._open_modules_dialog)
+        settings_menu.addAction(action)
+
+    def _open_modules_dialog(self) -> None:
+        dialog = ModulesDialog(self.manager, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._apply_states(dialog.states())
+
+    def _apply_states(self, states: dict[str, bool]) -> None:
+        failed: list[str] = []
+        for module_id, wanted in states.items():
+            enabled = self.manager.is_enabled(module_id)
+            if wanted and not enabled:
+                if not self.manager.enable(module_id):
+                    failed.append(module_id)
+            elif not wanted and enabled:
+                self.manager.disable(module_id)
+                widget = self._widgets.pop(module_id, None)
+                if widget is not None:
+                    self.stack.removeWidget(widget)
+                    widget.deleteLater()
+        self._refresh_sidebar()
+        if failed:
+            self.statusBar().showMessage(
+                f"Activation impossible : {', '.join(failed)} (voir les logs)", 6000
+            )
+
+    def _refresh_sidebar(self) -> None:
+        current = self.sidebar.currentItem()
+        current_id = current.data(MODULE_ID_ROLE) if current else None
+
+        self.sidebar.blockSignals(True)
+        self.sidebar.clear()
+        row_to_select = 0
         for module in self.manager.modules:
+            if not self.manager.is_enabled(module.info.id):
+                continue
             item = QListWidgetItem(module.info.name)
             item.setData(MODULE_ID_ROLE, module.info.id)
             item.setToolTip(module.info.description)
             self.sidebar.addItem(item)
+            if module.info.id == current_id:
+                row_to_select = self.sidebar.count() - 1
+        self.sidebar.blockSignals(False)
+
+        if self.sidebar.count():
+            self.sidebar.setCurrentRow(row_to_select)
+            self._show_module(self.sidebar.currentItem().data(MODULE_ID_ROLE))
+        else:
+            self.stack.setCurrentWidget(self.placeholder)
+
+    def _ensure_widget(self, module_id: str) -> QWidget | None:
+        if module_id in self._widgets:
+            return self._widgets[module_id]
+        module = next(m for m in self.manager.modules if m.info.id == module_id)
+        try:
+            widget = module.create_widget()
+        except Exception:
+            log.exception("create_widget a échoué pour %s", module_id)
+            return None
+        self._widgets[module_id] = widget
+        self.stack.addWidget(widget)
+        return widget
+
+    def _show_module(self, module_id: str) -> None:
+        widget = self._ensure_widget(module_id)
+        self.stack.setCurrentWidget(widget or self.placeholder)
 
     def _on_selection(self, current: QListWidgetItem | None, _previous) -> None:
-        if current is None:
-            return
-        module_id = current.data(MODULE_ID_ROLE)
-        if not self.manager.enable(module_id):
-            return
-        if module_id not in self._widgets:
-            module = next(m for m in self.manager.modules if m.info.id == module_id)
-            try:
-                widget = module.create_widget()
-            except Exception:
-                log.exception("create_widget a échoué pour %s", module_id)
-                return
-            self._widgets[module_id] = widget
-            self.stack.addWidget(widget)
-        self.stack.setCurrentWidget(self._widgets[module_id])
+        if current is not None:
+            self._show_module(current.data(MODULE_ID_ROLE))

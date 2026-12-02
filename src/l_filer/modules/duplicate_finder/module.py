@@ -23,3 +23,4 @@ class DuplicateFinderModule(BaseModule):
     def on_unload(self) -> None:
         if self._widget is not None:
             self._widget.shutdown()
+            self._widget = None
