@@ -53,7 +53,10 @@ def test_hardlink_is_not_a_duplicate(tmp_path):
 
 def test_symlink_ignored(tmp_path):
     a = write(tmp_path / "a.txt", b"hello")
-    (tmp_path / "link.txt").symlink_to(a)
+    try:
+        (tmp_path / "link.txt").symlink_to(a)
+    except OSError:
+        pytest.skip("Création de liens symboliques non autorisée (droits Windows)")
     assert find_duplicates([tmp_path]).groups == []
 
 
