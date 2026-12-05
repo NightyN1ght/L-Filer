@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QByteArray, QEvent, Qt
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QLabel,
     QListWidget,
@@ -28,6 +29,7 @@ MODULE_ID_ROLE = Qt.ItemDataRole.UserRole
 DEFAULT_LAYOUT = {"sidebar_side": "left", "sidebar_visible": True, "sidebar_width": 220}
 SIDEBAR_MIN_WIDTH = 140
 SIDEBAR_MAX_WIDTH = 500
+WHEEL_NOTCH = 120  # une "encoche" de molette
 
 
 def load_layout(config: Config) -> dict:
@@ -54,9 +56,11 @@ class MainWindow(QMainWindow):
         self.config = config
         self._layout_prefs = load_layout(config)
         self._widgets: dict[str, QWidget] = {}
+        self._wheel_delta = 0
 
         self.setWindowTitle("L-Filer")
         self.resize(1000, 650)
+        self._restore_geometry()
 
         self.sidebar = QListWidget()
         self.sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
@@ -83,6 +87,10 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar()
         self._apply_layout()
 
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)  # pour le zoom Ctrl+molette
+
     # --- menus --------------------------------------------------------------
 
     def _build_menu(self) -> None:
@@ -102,6 +110,23 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.right_action)
 
         view_menu.addSeparator()
+
+        zoom_in = QAction("Agrandir l'interface", self)
+        zoom_in.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
+        zoom_in.triggered.connect(lambda *_args: self.themes.zoom(1))
+        view_menu.addAction(zoom_in)
+
+        zoom_out = QAction("Réduire l'interface", self)
+        zoom_out.setShortcut(QKeySequence("Ctrl+-"))
+        zoom_out.triggered.connect(lambda *_args: self.themes.zoom(-1))
+        view_menu.addAction(zoom_out)
+
+        zoom_reset = QAction("Taille normale", self)
+        zoom_reset.setShortcut(QKeySequence("Ctrl+0"))
+        zoom_reset.triggered.connect(lambda *_args: self.themes.reset_zoom())
+        view_menu.addAction(zoom_reset)
+
+        view_menu.addSeparator()
         reset_action = QAction("Réinitialiser la disposition", self)
         reset_action.triggered.connect(self._reset_layout)
         view_menu.addAction(reset_action)
@@ -118,7 +143,31 @@ class MainWindow(QMainWindow):
         appearance_action.triggered.connect(self._open_appearance_dialog)
         settings_menu.addAction(appearance_action)
 
-    # --- disposition --------------------------------------------------------
+    # --- zoom Ctrl+molette --------------------------------------------------
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Wheel and (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            self._wheel_delta += event.angleDelta().y()
+            while abs(self._wheel_delta) >= WHEEL_NOTCH:
+                step = 1 if self._wheel_delta > 0 else -1
+                self.themes.zoom(step)
+                self._wheel_delta -= WHEEL_NOTCH * step
+            return True
+        return super().eventFilter(obj, event)
+
+    # --- fenêtre et disposition ---------------------------------------------
+
+    def _restore_geometry(self) -> None:
+        saved = self.config.get("window", {})
+        encoded = saved.get("geometry") if isinstance(saved, dict) else None
+        if isinstance(encoded, str):
+            self.restoreGeometry(QByteArray.fromBase64(encoded.encode("ascii")))
+
+    def _save_geometry(self) -> None:
+        encoded = self.saveGeometry().toBase64().data().decode("ascii")
+        self.config.set("window", {"geometry": encoded})
 
     def _apply_layout(self) -> None:
         prefs = self._layout_prefs
@@ -170,6 +219,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._remember_width()
         self._save_layout()
+        self._save_geometry()
         super().closeEvent(event)
 
     # --- dialogues ----------------------------------------------------------

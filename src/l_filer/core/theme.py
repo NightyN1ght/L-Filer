@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
@@ -17,6 +18,9 @@ log = logging.getLogger(__name__)
 
 BUILTIN_THEMES_DIR = Path(__file__).resolve().parent.parent / "ui" / "themes"
 
+MIN_FONT_PT = 6
+MAX_FONT_PT = 32
+
 DEFAULT_TOKENS: dict[str, str] = {
     "bg": "#1e1f24",
     "surface": "#2a2c33",
@@ -29,8 +33,29 @@ DEFAULT_TOKENS: dict[str, str] = {
     "radius": "6px",
     "border_width": "1px",
     "button_padding": "6px 14px",
+    "input_padding": "4px 8px",
+    "item_padding": "3px 6px",
+    "density": "normal",
     "font_family": "",
     "font_size": "10pt",
+}
+
+DENSITY_PRESETS: dict[str, dict[str, str]] = {
+    "compact": {
+        "button_padding": "3px 10px",
+        "input_padding": "2px 6px",
+        "item_padding": "1px 4px",
+    },
+    "normal": {
+        "button_padding": "6px 14px",
+        "input_padding": "4px 8px",
+        "item_padding": "3px 6px",
+    },
+    "comfortable": {
+        "button_padding": "10px 20px",
+        "input_padding": "7px 12px",
+        "item_padding": "7px 10px",
+    },
 }
 
 BASE_QSS = Template("""
@@ -64,7 +89,7 @@ QLineEdit, QSpinBox, QComboBox {
     background-color: $surface;
     border: $border_width solid $border;
     border-radius: $radius;
-    padding: 4px 8px;
+    padding: $input_padding;
 }
 QComboBox QAbstractItemView {
     background-color: $surface;
@@ -76,6 +101,7 @@ QListWidget, QTreeWidget {
     border: $border_width solid $border;
     border-radius: $radius;
 }
+QListWidget::item, QTreeWidget::item { padding: $item_padding; }
 QListWidget::item:selected, QTreeWidget::item:selected {
     background-color: $accent;
     color: $accent_text;
@@ -228,18 +254,23 @@ class ThemeManager(QObject):
         source = self._global if module_id is None else self._modules.get(module_id, {})
         return dict(source)
 
-    def set_override(self, name: str, value: str | None, module_id: str | None = None) -> None:
+    def set_overrides(self, values: dict[str, str | None], module_id: str | None = None) -> None:
+        """Change plusieurs réglages d'un coup (None = retirer le réglage)."""
         if module_id is None:
             target = self._global
         else:
             target = self._modules.setdefault(module_id, {})
-        if value is None:
-            target.pop(name, None)
-        else:
-            target[name] = value
+        for name, value in values.items():
+            if value is None:
+                target.pop(name, None)
+            else:
+                target[name] = value
         if module_id is not None and not target:
             self._modules.pop(module_id, None)
         self._commit()
+
+    def set_override(self, name: str, value: str | None, module_id: str | None = None) -> None:
+        self.set_overrides({name: value}, module_id)
 
     def reset_overrides(self, module_id: str | None = None) -> None:
         if module_id is None:
@@ -247,6 +278,27 @@ class ThemeManager(QObject):
         else:
             self._modules.pop(module_id, None)
         self._commit()
+
+    # --- densité et zoom ----------------------------------------------------
+
+    def set_density(self, name: str, module_id: str | None = None) -> bool:
+        preset = DENSITY_PRESETS.get(name)
+        if preset is None:
+            return False
+        self.set_overrides({"density": name, **preset}, module_id)
+        return True
+
+    def zoom(self, step: int) -> None:
+        """Agrandit (+) ou réduit (-) la taille du texte de toute l'application."""
+        match = re.match(r"\d+", self.global_tokens().get("font_size", "10pt").strip())
+        current = int(match.group()) if match else 10
+        new = min(max(current + step, MIN_FONT_PT), MAX_FONT_PT)
+        if new != current:
+            self.set_override("font_size", f"{new}pt")
+
+    def reset_zoom(self) -> None:
+        """Revient à la taille de texte du thème."""
+        self.set_override("font_size", None)
 
     # --- feuilles de style --------------------------------------------------
 

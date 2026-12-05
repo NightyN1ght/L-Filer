@@ -38,6 +38,12 @@ NUMBER_TOKENS = [
     ("border_width", "Épaisseur des bordures", 0, 6, "px", 1),
 ]
 
+DENSITIES = [
+    ("compact", "Compact"),
+    ("normal", "Normal"),
+    ("comfortable", "Confortable"),
+]
+
 
 def _number(value: str, default: int) -> int:
     match = re.match(r"\d+", value.strip())
@@ -57,7 +63,7 @@ class AppearanceDialog(QDialog):
         super().__init__(parent)
         self.themes = themes
         self.setWindowTitle("Apparence")
-        self.resize(440, 620)
+        self.resize(440, 660)
 
         self.scope = QComboBox()
         self.scope.addItem("Toute l'application", None)
@@ -95,6 +101,11 @@ class AppearanceDialog(QDialog):
             self.spins[token] = spin
             form.addRow(label, spin)
 
+        self.density_combo = QComboBox()
+        for key, label in DENSITIES:
+            self.density_combo.addItem(label, key)
+        form.addRow("Densité", self.density_combo)
+
         hint = QLabel(
             "Le thème de base et le suivi du système sont communs à toute l'application. "
             "Le suivi du système bascule entre les thèmes « Sombre » et « Clair »."
@@ -118,6 +129,7 @@ class AppearanceDialog(QDialog):
         self.follow_check.toggled.connect(self._on_follow_toggled)
         self.theme_combo.activated.connect(self._on_theme_chosen)
         self.font_combo.currentFontChanged.connect(self._on_font_chosen)
+        self.density_combo.activated.connect(self._on_density_chosen)
         reset_btn.clicked.connect(self._reset)
         close_btn.clicked.connect(self.accept)
 
@@ -148,6 +160,9 @@ class AppearanceDialog(QDialog):
         for widget in blocked:
             widget.blockSignals(False)
 
+        index = self.density_combo.findData(tokens.get("density", "normal"))
+        self.density_combo.setCurrentIndex(max(index, 0))
+
         for token, button in self.color_buttons.items():
             value = tokens.get(token, "#000000")
             button.setText(value)
@@ -167,6 +182,10 @@ class AppearanceDialog(QDialog):
 
     def _on_number_changed(self, token: str, value: int, unit: str) -> None:
         self.themes.set_override(token, f"{value}{unit}", self._scope_id())
+        self._refresh()
+
+    def _on_density_chosen(self, _index: int) -> None:
+        self.themes.set_density(self.density_combo.currentData(), self._scope_id())
         self._refresh()
 
     def _pick_color(self, token: str) -> None:
