@@ -1,5 +1,5 @@
 # Branch info:
-Cette branche sert dse point de sauvegarde pour le projet, la premiere version fonctionelle de l'appli.
+Cette branche sert de point de sauvegarde pour le projet, la premiere version fonctionelle de l'appli.
 
 ## Comment lancer le programe:
 
