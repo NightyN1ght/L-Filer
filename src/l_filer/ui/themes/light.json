@@ -1,0 +1,14 @@
+{
+  "id": "light",
+  "name": "Clair",
+  "tokens": {
+    "bg": "#f4f5f7",
+    "surface": "#ffffff",
+    "text": "#1d1f23",
+    "text_muted": "#6b7280",
+    "accent": "#2563eb",
+    "accent_text": "#ffffff",
+    "border": "#d0d4db",
+    "danger": "#d92d20"
+  }
+}

@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from string import Template
+
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication, QWidget
+from shiboken6 import isValid
+
+from l_filer.core.config import Config
+
+log = logging.getLogger(__name__)
+
+BUILTIN_THEMES_DIR = Path(__file__).resolve().parent.parent / "ui" / "themes"
+
+DEFAULT_TOKENS: dict[str, str] = {
+    "bg": "#1e1f24",
+    "surface": "#2a2c33",
+    "text": "#e6e6e6",
+    "text_muted": "#9aa0a6",
+    "accent": "#4f8cff",
+    "accent_text": "#ffffff",
+    "border": "#3a3d46",
+    "danger": "#e5534b",
+    "radius": "6px",
+    "border_width": "1px",
+    "button_padding": "6px 14px",
+    "font_family": "",
+    "font_size": "10pt",
+}
+
+BASE_QSS = Template("""
+QWidget {
+    background-color: $bg;
+    color: $text;
+    font-size: $font_size;
+    $font_rule
+}
+QLabel { background: transparent; }
+QMainWindow, QDialog { background-color: $bg; }
+QMenuBar, QStatusBar { background-color: $surface; }
+QMenu {
+    background-color: $surface;
+    border: $border_width solid $border;
+}
+QMenuBar::item:selected, QMenu::item:selected {
+    background-color: $accent;
+    color: $accent_text;
+}
+QPushButton {
+    background-color: $surface;
+    border: $border_width solid $border;
+    border-radius: $radius;
+    padding: $button_padding;
+}
+QPushButton:hover { border-color: $accent; }
+QPushButton:pressed { background-color: $accent; color: $accent_text; }
+QPushButton:disabled { color: $text_muted; }
+QLineEdit, QSpinBox, QComboBox {
+    background-color: $surface;
+    border: $border_width solid $border;
+    border-radius: $radius;
+    padding: 4px 8px;
+}
+QComboBox QAbstractItemView {
+    background-color: $surface;
+    selection-background-color: $accent;
+    selection-color: $accent_text;
+}
+QListWidget, QTreeWidget {
+    background-color: $surface;
+    border: $border_width solid $border;
+    border-radius: $radius;
+}
+QListWidget::item:selected, QTreeWidget::item:selected {
+    background-color: $accent;
+    color: $accent_text;
+}
+QHeaderView::section {
+    background-color: $bg;
+    color: $text_muted;
+    border: none;
+    border-bottom: $border_width solid $border;
+    padding: 4px 8px;
+}
+QToolTip {
+    background-color: $surface;
+    color: $text;
+    border: $border_width solid $border;
+}
+""")
+
+
+def render(template: Template | str, tokens: dict[str, str]) -> str:
+    """Remplace les $tokens d'un gabarit QSS. Les tokens inconnus sont laissés tels quels."""
+    values = dict(tokens)
+    family = values.get("font_family", "").strip()
+    values["font_rule"] = f'font-family: "{family}";' if family else ""
+    tpl = template if isinstance(template, Template) else Template(template)
+    return tpl.safe_substitute(values)
+
+
+@dataclass(frozen=True)
+class Theme:
+    id: str
+    name: str
+    tokens: dict[str, str]
+
+
+def load_theme(path: Path) -> Theme:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    tokens = {**DEFAULT_TOKENS, **{str(k): str(v) for k, v in data.get("tokens", {}).items()}}
+    return Theme(id=str(data.get("id", path.stem)), name=str(data.get("name", path.stem)), tokens=tokens)
+
+
+class ThemeManager(QObject):
+    changed = Signal()
+
+    def __init__(self, config: Config, theme_dirs: list[Path]) -> None:
+        super().__init__()
+        self._config = config
+        self._dirs = theme_dirs
+        self._themes: dict[str, Theme] = {}
+        self._module_defaults: dict[str, dict[str, str]] = {}
+        self.errors: dict[str, str] = {}
+
+        prefs = config.get("theme", {})
+        if not isinstance(prefs, dict):
+            prefs = {}
+        self._current_id: str = str(prefs.get("current", "dark"))
+        self._global: dict[str, str] = dict(prefs.get("global", {}))
+        self._modules: dict[str, dict[str, str]] = {
+            module_id: dict(values) for module_id, values in prefs.get("modules", {}).items()
+        }
+        self.discover()
+
+    # --- thèmes disponibles -------------------------------------------------
+
+    def discover(self) -> None:
+        self._themes.clear()
+        for directory in self._dirs:  # un thème utilisateur remplace un thème du même id
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.json")):
+                try:
+                    theme = load_theme(path)
+                except (OSError, ValueError, AttributeError, TypeError) as exc:
+                    log.warning("Thème ignoré (%s) : %r", path.name, exc)
+                    self.errors[path.name] = repr(exc)
+                    continue
+                self._themes[theme.id] = theme
+
+    @property
+    def themes(self) -> list[Theme]:
+        return sorted(self._themes.values(), key=lambda t: t.name)
+
+    @property
+    def current(self) -> Theme:
+        theme = self._themes.get(self._current_id) or self._themes.get("dark")
+        return theme or Theme("default", "Défaut", dict(DEFAULT_TOKENS))
+
+    def set_theme(self, theme_id: str) -> bool:
+        if theme_id not in self._themes:
+            return False
+        self._current_id = theme_id
+        self._commit()
+        return True
+
+    # --- tokens -------------------------------------------------------------
+
+    def register_module(self, module_id: str, defaults: dict[str, str]) -> None:
+        self._module_defaults[module_id] = dict(defaults)
+
+    def global_tokens(self) -> dict[str, str]:
+        return {**self.current.tokens, **self._global}
+
+    def tokens_for(self, module_id: str | None) -> dict[str, str]:
+        if module_id is None:
+            return self.global_tokens()
+        return {
+            **self.global_tokens(),
+            **self._module_defaults.get(module_id, {}),
+            **self._modules.get(module_id, {}),
+        }
+
+    def overrides(self, module_id: str | None = None) -> dict[str, str]:
+        source = self._global if module_id is None else self._modules.get(module_id, {})
+        return dict(source)
+
+    def set_override(self, name: str, value: str | None, module_id: str | None = None) -> None:
+        if module_id is None:
+            target = self._global
+        else:
+            target = self._modules.setdefault(module_id, {})
+        if value is None:
+            target.pop(name, None)
+        else:
+            target[name] = value
+        if module_id is not None and not target:
+            self._modules.pop(module_id, None)
+        self._commit()
+
+    def reset_overrides(self, module_id: str | None = None) -> None:
+        if module_id is None:
+            self._global.clear()
+        else:
+            self._modules.pop(module_id, None)
+        self._commit()
+
+    # --- feuilles de style --------------------------------------------------
+
+    def global_stylesheet(self) -> str:
+        return render(BASE_QSS, self.global_tokens())
+
+    def module_stylesheet(self, module_id: str, extra: str = "") -> str:
+        """Style d'un module : vide s'il suit simplement le thème global."""
+        tokens = self.tokens_for(module_id)
+        parts: list[str] = []
+        if self._module_defaults.get(module_id) or self._modules.get(module_id):
+            parts.append(render(BASE_QSS, tokens))
+        if extra:
+            parts.append(render(extra, tokens))
+        return "\n".join(parts)
+
+    def apply(self) -> None:
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.setStyleSheet(self.global_stylesheet())
+        self.changed.emit()
+
+    def _commit(self) -> None:
+        self._config.set(
+            "theme",
+            {"current": self._current_id, "global": self._global, "modules": self._modules},
+        )
+        self.apply()
+
+
+class ModuleTheme:
+    """API de thème donnée à chaque module (accessible via `self.theme`)."""
+
+    def __init__(
+        self, manager: ThemeManager, module_id: str, defaults: dict[str, str] | None = None
+    ) -> None:
+        self._manager = manager
+        self.module_id = module_id
+        self._targets: list[tuple[QWidget, str]] = []
+        manager.register_module(module_id, defaults or {})
+        manager.changed.connect(self._reapply)
+
+    @property
+    def tokens(self) -> dict[str, str]:
+        return self._manager.tokens_for(self.module_id)
+
+    def token(self, name: str, default: str = "") -> str:
+        return self.tokens.get(name, default)
+
+    @property
+    def changed(self) -> Signal:
+        return self._manager.changed
+
+    def apply(self, widget: QWidget, extra_qss: str = "") -> None:
+        """Applique le thème (et un QSS propre au module, avec des $tokens) à un widget racine."""
+        self._targets.append((widget, extra_qss))
+        widget.setStyleSheet(self._manager.module_stylesheet(self.module_id, extra_qss))
+
+    def _reapply(self) -> None:
+        alive: list[tuple[QWidget, str]] = []
+        for widget, extra in self._targets:
+            if isValid(widget):
+                widget.setStyleSheet(self._manager.module_stylesheet(self.module_id, extra))
+                alive.append((widget, extra))
+        self._targets = alive

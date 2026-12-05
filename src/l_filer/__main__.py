@@ -4,17 +4,23 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from l_filer.app.main_window import MainWindow
+from l_filer.core.config import Config
 from l_filer.core.module_manager import ModuleManager
+from l_filer.core.theme import BUILTIN_THEMES_DIR, ThemeManager
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO)
     app = QApplication(sys.argv)
 
-    manager = ModuleManager(include_private=True)  # _template visible pendant le dev
+    config = Config()
+    themes = ThemeManager(config, [BUILTIN_THEMES_DIR, config.path.parent / "themes"])
+    themes.apply()
+
+    manager = ModuleManager(include_private=True, theme_manager=themes)  # _template visible en dev
     manager.discover()
 
-    window = MainWindow(manager)
+    window = MainWindow(manager, themes)
     window.show()
     return app.exec()
 

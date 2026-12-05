@@ -15,8 +15,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from l_filer.app.appearance_dialog import AppearanceDialog
 from l_filer.app.modules_dialog import ModulesDialog
 from l_filer.core.module_manager import ModuleManager
+from l_filer.core.theme import ThemeManager
 
 log = logging.getLogger(__name__)
 
@@ -24,9 +26,10 @@ MODULE_ID_ROLE = Qt.ItemDataRole.UserRole
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, manager: ModuleManager) -> None:
+    def __init__(self, manager: ModuleManager, themes: ThemeManager) -> None:
         super().__init__()
         self.manager = manager
+        self.themes = themes
         self._widgets: dict[str, QWidget] = {}
 
         self.setWindowTitle("L-Filer")
@@ -57,15 +60,29 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self) -> None:
         settings_menu = self.menuBar().addMenu("Paramètres")
-        action = QAction("Gérer les modules…", self)
-        action.setShortcut(QKeySequence("Ctrl+M"))
-        action.triggered.connect(self._open_modules_dialog)
-        settings_menu.addAction(action)
+
+        modules_action = QAction("Gérer les modules…", self)
+        modules_action.setShortcut(QKeySequence("Ctrl+M"))
+        modules_action.triggered.connect(self._open_modules_dialog)
+        settings_menu.addAction(modules_action)
+
+        appearance_action = QAction("Apparence…", self)
+        appearance_action.setShortcut(QKeySequence("Ctrl+T"))
+        appearance_action.triggered.connect(self._open_appearance_dialog)
+        settings_menu.addAction(appearance_action)
 
     def _open_modules_dialog(self) -> None:
         dialog = ModulesDialog(self.manager, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._apply_states(dialog.states())
+
+    def _open_appearance_dialog(self) -> None:
+        names = {
+            m.info.id: m.info.name
+            for m in self.manager.modules
+            if self.manager.is_enabled(m.info.id)
+        }
+        AppearanceDialog(self.themes, names, self).exec()
 
     def _apply_states(self, states: dict[str, bool]) -> None:
         failed: list[str] = []

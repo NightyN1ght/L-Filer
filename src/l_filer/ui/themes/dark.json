@@ -1,0 +1,14 @@
+{
+  "id": "dark",
+  "name": "Sombre",
+  "tokens": {
+    "bg": "#1e1f24",
+    "surface": "#2a2c33",
+    "text": "#e6e6e6",
+    "text_muted": "#9aa0a6",
+    "accent": "#4f8cff",
+    "accent_text": "#ffffff",
+    "border": "#3a3d46",
+    "danger": "#e5534b"
+  }
+}
