@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from string import Template
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 from shiboken6 import isValid
 
@@ -91,9 +92,7 @@ QToolTip {
     color: $text;
     border: $border_width solid $border;
 }
-QSplitter::handle { 
-    background-color: $border; 
-}
+QSplitter::handle { background-color: $border; }
 """)
 
 
@@ -134,6 +133,7 @@ class ThemeManager(QObject):
         if not isinstance(prefs, dict):
             prefs = {}
         self._current_id: str = str(prefs.get("current", "dark"))
+        self._follow_system: bool = bool(prefs.get("follow_system", False))
         self._global: dict[str, str] = dict(prefs.get("global", {}))
         self._modules: dict[str, dict[str, str]] = {
             module_id: dict(values) for module_id, values in prefs.get("modules", {}).items()
@@ -162,7 +162,10 @@ class ThemeManager(QObject):
 
     @property
     def current(self) -> Theme:
-        theme = self._themes.get(self._current_id) or self._themes.get("dark")
+        theme_id = self._current_id
+        if self._follow_system:
+            theme_id = self.system_scheme() or theme_id  # "dark" ou "light"
+        theme = self._themes.get(theme_id) or self._themes.get("dark")
         return theme or Theme("default", "Défaut", dict(DEFAULT_TOKENS))
 
     def set_theme(self, theme_id: str) -> bool:
@@ -171,6 +174,38 @@ class ThemeManager(QObject):
         self._current_id = theme_id
         self._commit()
         return True
+
+    # --- thème du système ---------------------------------------------------
+
+    @property
+    def follow_system(self) -> bool:
+        return self._follow_system
+
+    def set_follow_system(self, enabled: bool) -> None:
+        self._follow_system = enabled
+        self._commit()
+
+    def system_scheme(self) -> str | None:
+        """'dark' ou 'light' selon le système, None si Qt ne peut pas le savoir."""
+        app = QGuiApplication.instance()
+        if not isinstance(app, QGuiApplication):
+            return None
+        scheme = QGuiApplication.styleHints().colorScheme()
+        if scheme == Qt.ColorScheme.Dark:
+            return "dark"
+        if scheme == Qt.ColorScheme.Light:
+            return "light"
+        return None
+
+    def watch_system(self) -> None:
+        """Réagit au changement clair/sombre du système (à appeler une fois l'app créée)."""
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_system_scheme)
+
+    def _on_system_scheme(self, _scheme) -> None:
+        if self._follow_system:
+            self.apply()
 
     # --- tokens -------------------------------------------------------------
 
@@ -237,7 +272,12 @@ class ThemeManager(QObject):
     def _commit(self) -> None:
         self._config.set(
             "theme",
-            {"current": self._current_id, "global": self._global, "modules": self._modules},
+            {
+                "current": self._current_id,
+                "follow_system": self._follow_system,
+                "global": self._global,
+                "modules": self._modules,
+            },
         )
         self.apply()
 

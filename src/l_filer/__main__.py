@@ -15,6 +15,7 @@ def main() -> int:
 
     config = Config()
     themes = ThemeManager(config, [BUILTIN_THEMES_DIR, config.path.parent / "themes"])
+    themes.watch_system()
     themes.apply()
 
     manager = ModuleManager(include_private=True, theme_manager=themes)  # _template visible en dev

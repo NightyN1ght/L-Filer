@@ -1,0 +1,14 @@
+{
+  "id": "ocean",
+  "name": "Océan",
+  "tokens": {
+    "bg": "#0f1b2d",
+    "surface": "#16263d",
+    "text": "#dbe7f5",
+    "text_muted": "#8aa0bb",
+    "accent": "#2ec4b6",
+    "accent_text": "#06202a",
+    "border": "#26405f",
+    "danger": "#ff6b6b"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "contrast",
+  "name": "Contraste élevé",
+  "tokens": {
+    "bg": "#000000",
+    "surface": "#000000",
+    "text": "#ffffff",
+    "text_muted": "#d0d0d0",
+    "accent": "#ffff00",
+    "accent_text": "#000000",
+    "border": "#ffffff",
+    "danger": "#ff6b6b",
+    "border_width": "2px",
+    "font_size": "12pt"
+  }
+}
