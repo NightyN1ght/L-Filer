@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 from PySide6.QtWidgets import QWidget
@@ -17,6 +19,7 @@ class ModuleInfo:
     version: str
     description: str = ""
     author: str = ""
+    icon: str = ""  # nom d'un fichier SVG/PNG dans le dossier du module
 
 
 class BaseModule(ABC):
@@ -31,6 +34,13 @@ class BaseModule(ABC):
     @abstractmethod
     def create_widget(self) -> QWidget:
         """Retourne l'interface du module."""
+
+    def icon_path(self) -> Path | None:
+        """Chemin de l'icône déclarée dans `info.icon` (relatif au dossier du module)."""
+        if not self.info.icon:
+            return None
+        path = Path(inspect.getfile(type(self))).parent / self.info.icon
+        return path if path.is_file() else None
 
     def on_load(self) -> None:
         """Appelé quand le module est activé."""

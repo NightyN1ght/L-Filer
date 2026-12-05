@@ -12,6 +12,7 @@ class TemplateModule(BaseModule):
         name="Template",
         version="0.1.0",
         description="Module d'exemple",
+        icon="icon.svg",  # optionnel : sans icône, une pastille avec la 1re lettre est utilisée
     )
 
     # Personnalité du module : remplace l'accent du thème global.

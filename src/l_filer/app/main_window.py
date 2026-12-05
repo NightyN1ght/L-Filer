@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QByteArray, QEvent, Qt
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,16 +19,24 @@ from PySide6.QtWidgets import (
 from l_filer.app.appearance_dialog import AppearanceDialog
 from l_filer.app.modules_dialog import ModulesDialog
 from l_filer.core.config import Config
+from l_filer.core.module_interface import BaseModule
 from l_filer.core.module_manager import ModuleManager
 from l_filer.core.theme import ThemeManager
+from l_filer.ui.icons import render_icon
 
 log = logging.getLogger(__name__)
 
 MODULE_ID_ROLE = Qt.ItemDataRole.UserRole
 
-DEFAULT_LAYOUT = {"sidebar_side": "left", "sidebar_visible": True, "sidebar_width": 220}
+DEFAULT_LAYOUT = {
+    "sidebar_side": "left",
+    "sidebar_visible": True,
+    "sidebar_width": 220,
+    "sidebar_icons_only": False,
+}
 SIDEBAR_MIN_WIDTH = 140
 SIDEBAR_MAX_WIDTH = 500
+ICON_STRIP_WIDTH = 60
 WHEEL_NOTCH = 120  # une "encoche" de molette
 
 
@@ -40,6 +48,7 @@ def load_layout(config: Config) -> dict:
     if prefs["sidebar_side"] not in ("left", "right"):
         prefs["sidebar_side"] = "left"
     prefs["sidebar_visible"] = bool(prefs["sidebar_visible"])
+    prefs["sidebar_icons_only"] = bool(prefs["sidebar_icons_only"])
     try:
         width = int(prefs["sidebar_width"])
     except (TypeError, ValueError):
@@ -63,8 +72,6 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self.sidebar = QListWidget()
-        self.sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
-        self.sidebar.setMaximumWidth(SIDEBAR_MAX_WIDTH)
         self.stack = QStackedWidget()
 
         self.placeholder = QLabel("Aucun module actif.\nParamètres → Gérer les modules…")
@@ -84,6 +91,7 @@ class MainWindow(QMainWindow):
 
         self.sidebar.currentItemChanged.connect(self._on_selection)
         self.splitter.splitterMoved.connect(lambda *_args: self._remember_width())
+        self.themes.changed.connect(self._update_icons)
         self._refresh_sidebar()
         self._apply_layout()
 
@@ -108,6 +116,12 @@ class MainWindow(QMainWindow):
         self.right_action.setChecked(self._layout_prefs["sidebar_side"] == "right")
         self.right_action.toggled.connect(self._set_sidebar_right)
         view_menu.addAction(self.right_action)
+
+        self.icons_action = QAction("Barre latérale : icônes seules", self)
+        self.icons_action.setCheckable(True)
+        self.icons_action.setChecked(self._layout_prefs["sidebar_icons_only"])
+        self.icons_action.toggled.connect(self._set_icons_only)
+        view_menu.addAction(self.icons_action)
 
         view_menu.addSeparator()
 
@@ -176,14 +190,24 @@ class MainWindow(QMainWindow):
         sidebar_index = self.splitter.indexOf(self.sidebar)
         self.splitter.setStretchFactor(sidebar_index, 0)
         self.splitter.setStretchFactor(1 - sidebar_index, 1)
+
+        if prefs["sidebar_icons_only"]:
+            self.sidebar.setMinimumWidth(ICON_STRIP_WIDTH)
+            self.sidebar.setMaximumWidth(ICON_STRIP_WIDTH)
+            self.sidebar.setIconSize(QSize(28, 28))
+            width = ICON_STRIP_WIDTH
+        else:
+            self.sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
+            self.sidebar.setMaximumWidth(SIDEBAR_MAX_WIDTH)
+            self.sidebar.setIconSize(QSize(20, 20))
+            width = prefs["sidebar_width"]
         self.sidebar.setVisible(prefs["sidebar_visible"])
 
-        width = prefs["sidebar_width"]
         total = max(self.splitter.width(), 1000)
         self.splitter.setSizes([width, total - width] if on_left else [total - width, width])
 
     def _remember_width(self) -> None:
-        if self.sidebar.isHidden():
+        if self.sidebar.isHidden() or self._layout_prefs["sidebar_icons_only"]:
             return
         size = self.splitter.sizes()[self.splitter.indexOf(self.sidebar)]
         if size > 0:
@@ -204,15 +228,24 @@ class MainWindow(QMainWindow):
         self._apply_layout()
         self._save_layout()
 
+    def _set_icons_only(self, enabled: bool) -> None:
+        self._remember_width()  # sauvegarde la largeur du mode complet avant de basculer
+        self._layout_prefs["sidebar_icons_only"] = enabled
+        self._refresh_sidebar()
+        self._apply_layout()
+        self._save_layout()
+
     def _reset_layout(self) -> None:
         self._layout_prefs = dict(DEFAULT_LAYOUT)
         for action, checked in (
             (self.toggle_sidebar_action, True),
             (self.right_action, False),
+            (self.icons_action, False),
         ):
             action.blockSignals(True)
             action.setChecked(checked)
             action.blockSignals(False)
+        self._refresh_sidebar()
         self._apply_layout()
         self._save_layout()
 
@@ -258,6 +291,25 @@ class MainWindow(QMainWindow):
                 f"Activation impossible : {', '.join(failed)} (voir les logs)", 6000
             )
 
+    def _make_item(self, module: BaseModule) -> QListWidgetItem:
+        icons_only = self._layout_prefs["sidebar_icons_only"]
+        item = QListWidgetItem("" if icons_only else module.info.name)
+        item.setData(MODULE_ID_ROLE, module.info.id)
+        item.setToolTip(f"{module.info.name}\n{module.info.description}".strip())
+        item.setIcon(render_icon(module.icon_path(), module.info.name, self.themes.global_tokens()))
+        if icons_only:
+            item.setSizeHint(QSize(40, 44))
+        return item
+
+    def _update_icons(self) -> None:
+        tokens = self.themes.global_tokens()
+        modules = {m.info.id: m for m in self.manager.modules}
+        for i in range(self.sidebar.count()):
+            item = self.sidebar.item(i)
+            module = modules.get(item.data(MODULE_ID_ROLE))
+            if module is not None:
+                item.setIcon(render_icon(module.icon_path(), module.info.name, tokens))
+
     def _refresh_sidebar(self) -> None:
         current = self.sidebar.currentItem()
         current_id = current.data(MODULE_ID_ROLE) if current else None
@@ -268,10 +320,7 @@ class MainWindow(QMainWindow):
         for module in self.manager.modules:
             if not self.manager.is_enabled(module.info.id):
                 continue
-            item = QListWidgetItem(module.info.name)
-            item.setData(MODULE_ID_ROLE, module.info.id)
-            item.setToolTip(module.info.description)
-            self.sidebar.addItem(item)
+            self.sidebar.addItem(self._make_item(module))
             if module.info.id == current_id:
                 row_to_select = self.sidebar.count() - 1
         self.sidebar.blockSignals(False)

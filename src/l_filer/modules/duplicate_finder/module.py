@@ -11,6 +11,7 @@ class DuplicateFinderModule(BaseModule):
         name="Détecteur de doublons",
         version="0.1.0",
         description="Trouve les fichiers identiques dans un dossier",
+        icon="icon.svg",
     )
 
     def __init__(self) -> None:
