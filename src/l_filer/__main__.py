@@ -20,7 +20,7 @@ def main() -> int:
     manager = ModuleManager(include_private=True, theme_manager=themes)  # _template visible en dev
     manager.discover()
 
-    window = MainWindow(manager, themes)
+    window = MainWindow(manager, themes, config)
     window.show()
     return app.exec()
 

@@ -91,6 +91,9 @@ QToolTip {
     color: $text;
     border: $border_width solid $border;
 }
+QSplitter::handle { 
+    background-color: $border; 
+}
 """)
 
 

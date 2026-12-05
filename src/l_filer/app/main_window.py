@@ -3,20 +3,21 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
-    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QSplitter,
     QStackedWidget,
     QWidget,
 )
 
 from l_filer.app.appearance_dialog import AppearanceDialog
 from l_filer.app.modules_dialog import ModulesDialog
+from l_filer.core.config import Config
 from l_filer.core.module_manager import ModuleManager
 from l_filer.core.theme import ThemeManager
 
@@ -24,31 +25,53 @@ log = logging.getLogger(__name__)
 
 MODULE_ID_ROLE = Qt.ItemDataRole.UserRole
 
+DEFAULT_LAYOUT = {"sidebar_side": "left", "sidebar_visible": True, "sidebar_width": 220}
+SIDEBAR_MIN_WIDTH = 140
+SIDEBAR_MAX_WIDTH = 500
+
+
+def load_layout(config: Config) -> dict:
+    prefs = dict(DEFAULT_LAYOUT)
+    saved = config.get("layout", {})
+    if isinstance(saved, dict):
+        prefs.update({k: v for k, v in saved.items() if k in DEFAULT_LAYOUT})
+    if prefs["sidebar_side"] not in ("left", "right"):
+        prefs["sidebar_side"] = "left"
+    prefs["sidebar_visible"] = bool(prefs["sidebar_visible"])
+    try:
+        width = int(prefs["sidebar_width"])
+    except (TypeError, ValueError):
+        width = DEFAULT_LAYOUT["sidebar_width"]
+    prefs["sidebar_width"] = min(max(width, SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH)
+    return prefs
+
 
 class MainWindow(QMainWindow):
-    def __init__(self, manager: ModuleManager, themes: ThemeManager) -> None:
+    def __init__(self, manager: ModuleManager, themes: ThemeManager, config: Config) -> None:
         super().__init__()
         self.manager = manager
         self.themes = themes
+        self.config = config
+        self._layout_prefs = load_layout(config)
         self._widgets: dict[str, QWidget] = {}
 
         self.setWindowTitle("L-Filer")
         self.resize(1000, 650)
 
         self.sidebar = QListWidget()
-        self.sidebar.setFixedWidth(220)
+        self.sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
+        self.sidebar.setMaximumWidth(SIDEBAR_MAX_WIDTH)
         self.stack = QStackedWidget()
 
         self.placeholder = QLabel("Aucun module actif.\nParamètres → Gérer les modules…")
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(self.placeholder)
 
-        central = QWidget()
-        layout = QHBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.sidebar)
-        layout.addWidget(self.stack, 1)
-        self.setCentralWidget(central)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.sidebar)
+        self.splitter.addWidget(self.stack)
+        self.setCentralWidget(self.splitter)
 
         self._build_menu()
 
@@ -56,9 +79,33 @@ class MainWindow(QMainWindow):
             self.manager.enable(module.info.id)
 
         self.sidebar.currentItemChanged.connect(self._on_selection)
+        self.splitter.splitterMoved.connect(lambda *_args: self._remember_width())
         self._refresh_sidebar()
+        self._apply_layout()
+
+    # --- menus --------------------------------------------------------------
 
     def _build_menu(self) -> None:
+        view_menu = self.menuBar().addMenu("Affichage")
+
+        self.toggle_sidebar_action = QAction("Barre latérale", self)
+        self.toggle_sidebar_action.setCheckable(True)
+        self.toggle_sidebar_action.setChecked(self._layout_prefs["sidebar_visible"])
+        self.toggle_sidebar_action.setShortcut(QKeySequence("Ctrl+B"))
+        self.toggle_sidebar_action.toggled.connect(self._set_sidebar_visible)
+        view_menu.addAction(self.toggle_sidebar_action)
+
+        self.right_action = QAction("Barre latérale à droite", self)
+        self.right_action.setCheckable(True)
+        self.right_action.setChecked(self._layout_prefs["sidebar_side"] == "right")
+        self.right_action.toggled.connect(self._set_sidebar_right)
+        view_menu.addAction(self.right_action)
+
+        view_menu.addSeparator()
+        reset_action = QAction("Réinitialiser la disposition", self)
+        reset_action.triggered.connect(self._reset_layout)
+        view_menu.addAction(reset_action)
+
         settings_menu = self.menuBar().addMenu("Paramètres")
 
         modules_action = QAction("Gérer les modules…", self)
@@ -70,6 +117,62 @@ class MainWindow(QMainWindow):
         appearance_action.setShortcut(QKeySequence("Ctrl+T"))
         appearance_action.triggered.connect(self._open_appearance_dialog)
         settings_menu.addAction(appearance_action)
+
+    # --- disposition --------------------------------------------------------
+
+    def _apply_layout(self) -> None:
+        prefs = self._layout_prefs
+        on_left = prefs["sidebar_side"] == "left"
+        self.splitter.insertWidget(0 if on_left else 1, self.sidebar)
+        sidebar_index = self.splitter.indexOf(self.sidebar)
+        self.splitter.setStretchFactor(sidebar_index, 0)
+        self.splitter.setStretchFactor(1 - sidebar_index, 1)
+        self.sidebar.setVisible(prefs["sidebar_visible"])
+
+        width = prefs["sidebar_width"]
+        total = max(self.splitter.width(), 1000)
+        self.splitter.setSizes([width, total - width] if on_left else [total - width, width])
+
+    def _remember_width(self) -> None:
+        if self.sidebar.isHidden():
+            return
+        size = self.splitter.sizes()[self.splitter.indexOf(self.sidebar)]
+        if size > 0:
+            self._layout_prefs["sidebar_width"] = min(max(size, SIDEBAR_MIN_WIDTH), SIDEBAR_MAX_WIDTH)
+
+    def _save_layout(self) -> None:
+        self.config.set("layout", self._layout_prefs)
+
+    def _set_sidebar_visible(self, visible: bool) -> None:
+        self._remember_width()
+        self._layout_prefs["sidebar_visible"] = visible
+        self._apply_layout()
+        self._save_layout()
+
+    def _set_sidebar_right(self, right: bool) -> None:
+        self._remember_width()
+        self._layout_prefs["sidebar_side"] = "right" if right else "left"
+        self._apply_layout()
+        self._save_layout()
+
+    def _reset_layout(self) -> None:
+        self._layout_prefs = dict(DEFAULT_LAYOUT)
+        for action, checked in (
+            (self.toggle_sidebar_action, True),
+            (self.right_action, False),
+        ):
+            action.blockSignals(True)
+            action.setChecked(checked)
+            action.blockSignals(False)
+        self._apply_layout()
+        self._save_layout()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._remember_width()
+        self._save_layout()
+        super().closeEvent(event)
+
+    # --- dialogues ----------------------------------------------------------
 
     def _open_modules_dialog(self) -> None:
         dialog = ModulesDialog(self.manager, self)
@@ -83,6 +186,8 @@ class MainWindow(QMainWindow):
             if self.manager.is_enabled(m.info.id)
         }
         AppearanceDialog(self.themes, names, self).exec()
+
+    # --- modules ------------------------------------------------------------
 
     def _apply_states(self, states: dict[str, bool]) -> None:
         failed: list[str] = []

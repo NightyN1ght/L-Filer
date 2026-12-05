@@ -20,9 +20,12 @@ from l_filer.core.theme import ThemeManager
 
 COLOR_TOKENS = [
     ("accent", "Couleur d'accent"),
+    ("accent_text", "Texte sur l'accent"),
     ("bg", "Fond"),
     ("surface", "Surfaces"),
     ("text", "Texte"),
+    ("text_muted", "Texte secondaire"),
+    ("border", "Bordures"),
 ]
 
 
