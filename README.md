@@ -1,5 +1,5 @@
 <details>
-  <summary># Branch info:</summary>
+  <summary><h1>Branch info:</h1></summary>
   Cette branche sert de point de sauvegarde pour le projet, la premiere version fonctionelle de l'appli.
 
   ## Comment lancer le programe:
