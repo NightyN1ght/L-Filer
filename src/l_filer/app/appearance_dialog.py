@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
@@ -9,17 +10,20 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFontComboBox,
     QFormLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
-from l_filer.core.theme import ThemeManager
+from l_filer.core.theme import ThemeManager, slugify
 
 COLOR_TOKENS = [
     ("accent", "Couleur d'accent"),
@@ -63,7 +67,7 @@ class AppearanceDialog(QDialog):
         super().__init__(parent)
         self.themes = themes
         self.setWindowTitle("Apparence")
-        self.resize(440, 660)
+        self.resize(460, 740)
 
         self.scope = QComboBox()
         self.scope.addItem("Toute l'application", None)
@@ -72,8 +76,7 @@ class AppearanceDialog(QDialog):
 
         self.follow_check = QCheckBox("Suivre le thème clair/sombre du système")
         self.theme_combo = QComboBox()
-        for theme in themes.themes:
-            self.theme_combo.addItem(theme.name, theme.id)
+        self._reload_theme_list()
 
         form = QFormLayout()
         form.addRow("Portée", self.scope)
@@ -106,9 +109,17 @@ class AppearanceDialog(QDialog):
             self.density_combo.addItem(label, key)
         form.addRow("Densité", self.density_combo)
 
+        save_btn = QPushButton("Enregistrer comme thème…")
+        export_btn = QPushButton("Exporter…")
+        import_btn = QPushButton("Importer…")
+        self.theme_buttons = [save_btn, export_btn, import_btn]
+        theme_row = QHBoxLayout()
+        for button in self.theme_buttons:
+            theme_row.addWidget(button)
+
         hint = QLabel(
-            "Le thème de base et le suivi du système sont communs à toute l'application. "
-            "Le suivi du système bascule entre les thèmes « Sombre » et « Clair »."
+            "Le thème de base, le suivi du système et les thèmes personnalisés concernent toute "
+            "l'application. Le suivi du système bascule entre les thèmes « Sombre » et « Clair »."
         )
         hint.setWordWrap(True)
 
@@ -121,6 +132,7 @@ class AppearanceDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addLayout(theme_row)
         layout.addWidget(hint)
         layout.addStretch(1)
         layout.addLayout(buttons)
@@ -130,6 +142,9 @@ class AppearanceDialog(QDialog):
         self.theme_combo.activated.connect(self._on_theme_chosen)
         self.font_combo.currentFontChanged.connect(self._on_font_chosen)
         self.density_combo.activated.connect(self._on_density_chosen)
+        save_btn.clicked.connect(self._save_theme)
+        export_btn.clicked.connect(self._export_theme)
+        import_btn.clicked.connect(self._import_theme)
         reset_btn.clicked.connect(self._reset)
         close_btn.clicked.connect(self.accept)
 
@@ -137,6 +152,13 @@ class AppearanceDialog(QDialog):
 
     def _scope_id(self) -> str | None:
         return self.scope.currentData()
+
+    def _reload_theme_list(self) -> None:
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.clear()
+        for theme in self.themes.themes:
+            self.theme_combo.addItem(theme.name, theme.id)
+        self.theme_combo.blockSignals(False)
 
     def _refresh(self) -> None:
         module_id = self._scope_id()
@@ -162,6 +184,9 @@ class AppearanceDialog(QDialog):
 
         index = self.density_combo.findData(tokens.get("density", "normal"))
         self.density_combo.setCurrentIndex(max(index, 0))
+
+        for button in self.theme_buttons:
+            button.setEnabled(global_scope)
 
         for token, button in self.color_buttons.items():
             value = tokens.get(token, "#000000")
@@ -198,4 +223,45 @@ class AppearanceDialog(QDialog):
 
     def _reset(self) -> None:
         self.themes.reset_overrides(self._scope_id())
+        self._refresh()
+
+    # --- thèmes personnalisés -----------------------------------------------
+
+    def _save_theme(self) -> None:
+        name, ok = QInputDialog.getText(self, "Enregistrer comme thème", "Nom du thème :")
+        name = name.strip()
+        if not ok or not name:
+            return
+        try:
+            self.themes.save_user_theme(name)
+        except OSError as exc:
+            QMessageBox.warning(self, "Enregistrement impossible", str(exc))
+            return
+        self._reload_theme_list()
+        self._refresh()
+
+    def _export_theme(self) -> None:
+        suggested = Path.home() / f"{slugify(self.themes.current.name)}.json"
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Exporter le thème", str(suggested), "Thème (*.json)"
+        )
+        if not path:
+            return
+        try:
+            self.themes.export_theme(Path(path))
+        except OSError as exc:
+            QMessageBox.warning(self, "Export impossible", str(exc))
+
+    def _import_theme(self) -> None:
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Importer un thème", str(Path.home()), "Thème (*.json)"
+        )
+        if not path:
+            return
+        try:
+            self.themes.import_theme(Path(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Import impossible", str(exc))
+            return
+        self._reload_theme_list()
         self._refresh()

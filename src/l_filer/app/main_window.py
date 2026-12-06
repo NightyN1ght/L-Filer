@@ -71,6 +71,13 @@ def load_sidebar_prefs(config: Config) -> tuple[list[str], set[str]]:
     return order, pinned
 
 
+def load_disabled(config: Config) -> set[str]:
+    """Modules que l'utilisateur a désactivés (un nouveau module est actif par défaut)."""
+    saved = config.get("modules", {})
+    raw = saved.get("disabled") if isinstance(saved, dict) else None
+    return {i for i in raw if isinstance(i, str)} if isinstance(raw, list) else set()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, manager: ModuleManager, themes: ThemeManager, config: Config) -> None:
         super().__init__()
@@ -79,6 +86,7 @@ class MainWindow(QMainWindow):
         self.config = config
         self._layout_prefs = load_layout(config)
         self._order, self._pinned = load_sidebar_prefs(config)
+        self._disabled = load_disabled(config)
         self._widgets: dict[str, QWidget] = {}
         self._wheel_delta = 0
 
@@ -108,8 +116,9 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
 
-        for module in self.manager.modules:  # tout est activé au démarrage
-            self.manager.enable(module.info.id)
+        for module in self.manager.modules:  # tout est activé, sauf ce que l'utilisateur a coupé
+            if module.info.id not in self._disabled:
+                self.manager.enable(module.info.id)
 
         self.sidebar.currentItemChanged.connect(self._on_selection)
         self.splitter.splitterMoved.connect(lambda *_args: self._remember_width())
@@ -297,9 +306,16 @@ class MainWindow(QMainWindow):
 
     # --- modules ------------------------------------------------------------
 
+    def _save_disabled(self) -> None:
+        self.config.set("modules", {"disabled": sorted(self._disabled)})
+
     def _apply_states(self, states: dict[str, bool]) -> None:
         failed: list[str] = []
         for module_id, wanted in states.items():
+            if wanted:
+                self._disabled.discard(module_id)
+            else:
+                self._disabled.add(module_id)
             enabled = self.manager.is_enabled(module_id)
             if wanted and not enabled:
                 if not self.manager.enable(module_id):
@@ -310,6 +326,7 @@ class MainWindow(QMainWindow):
                 if widget is not None:
                     self.stack.removeWidget(widget)
                     widget.deleteLater()
+        self._save_disabled()
         self._refresh_sidebar()
         if failed:
             self.statusBar().showMessage(

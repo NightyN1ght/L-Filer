@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
@@ -20,6 +21,9 @@ BUILTIN_THEMES_DIR = Path(__file__).resolve().parent.parent / "ui" / "themes"
 
 MIN_FONT_PT = 6
 MAX_FONT_PT = 32
+
+# Caractères interdits dans les valeurs d'un thème (ils pourraient casser la feuille de style).
+FORBIDDEN_CHARS = set(';{}"\n\r')
 
 DEFAULT_TOKENS: dict[str, str] = {
     "bg": "#1e1f24",
@@ -131,6 +135,12 @@ def render(template: Template | str, tokens: dict[str, str]) -> str:
     return tpl.safe_substitute(values)
 
 
+def slugify(name: str) -> str:
+    """Nom lisible -> identifiant de fichier sûr (a-z, 0-9, tirets)."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-") or "theme"
+
+
 @dataclass(frozen=True)
 class Theme:
     id: str
@@ -140,8 +150,23 @@ class Theme:
 
 def load_theme(path: Path) -> Theme:
     data = json.loads(path.read_text(encoding="utf-8"))
-    tokens = {**DEFAULT_TOKENS, **{str(k): str(v) for k, v in data.get("tokens", {}).items()}}
-    return Theme(id=str(data.get("id", path.stem)), name=str(data.get("name", path.stem)), tokens=tokens)
+    tokens = dict(DEFAULT_TOKENS)
+    for key, value in data.get("tokens", {}).items():
+        text = str(value)
+        if FORBIDDEN_CHARS & set(text):
+            raise ValueError(f"Valeur interdite pour « {key} »")
+        tokens[str(key)] = text
+    return Theme(
+        id=str(data.get("id", path.stem)),
+        name=str(data.get("name", path.stem)),
+        tokens=tokens,
+    )
+
+
+def write_theme_file(path: Path, theme_id: str, name: str, tokens: dict[str, str]) -> None:
+    data = {"id": theme_id, "name": name, "tokens": tokens}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 class ThemeManager(QObject):
@@ -200,6 +225,50 @@ class ThemeManager(QObject):
         self._current_id = theme_id
         self._commit()
         return True
+
+    # --- thèmes de l'utilisateur : enregistrer, exporter, importer ----------
+
+    @property
+    def user_dir(self) -> Path | None:
+        """Dossier des thèmes de l'utilisateur (le dernier de la liste)."""
+        return self._dirs[-1] if self._dirs else None
+
+    def _install_theme(self, name: str, tokens: dict[str, str]) -> str:
+        directory = self.user_dir
+        if directory is None:
+            raise OSError("Aucun dossier de thèmes utilisateur")
+        theme_id = slugify(name)
+        if theme_id in self._themes and not (directory / f"{theme_id}.json").exists():
+            theme_id += "-perso"  # ne jamais remplacer un thème intégré
+        write_theme_file(directory / f"{theme_id}.json", theme_id, name, tokens)
+        self.discover()
+        return theme_id
+
+    def save_user_theme(self, name: str) -> str:
+        """Enregistre le thème actuel (réglages globaux inclus) comme nouveau thème."""
+        theme_id = self._install_theme(name, self.global_tokens())
+        self._global.clear()  # les réglages sont désormais dans le thème
+        self._current_id = theme_id
+        self._follow_system = False
+        self._commit()
+        return theme_id
+
+    def export_theme(self, path: Path) -> None:
+        """Écrit le thème actuel (réglages globaux inclus) dans un fichier."""
+        write_theme_file(path, slugify(self.current.name), self.current.name, self.global_tokens())
+
+    def import_theme(self, path: Path) -> str:
+        """Ajoute un thème depuis un fichier et le sélectionne."""
+        try:
+            theme = load_theme(path)
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            raise ValueError(f"Thème illisible : {exc}") from exc
+        theme_id = self._install_theme(theme.name, theme.tokens)
+        self._global.clear()
+        self._current_id = theme_id
+        self._follow_system = False
+        self._commit()
+        return theme_id
 
     # --- thème du système ---------------------------------------------------
 
