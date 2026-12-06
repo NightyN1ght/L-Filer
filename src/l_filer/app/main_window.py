@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt
+from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QSplitter,
     QStackedWidget,
     QWidget,
@@ -21,6 +23,7 @@ from l_filer.app.modules_dialog import ModulesDialog
 from l_filer.core.config import Config
 from l_filer.core.module_interface import BaseModule
 from l_filer.core.module_manager import ModuleManager
+from l_filer.core.ordering import move_id, normalize, sort_ids
 from l_filer.core.theme import ThemeManager
 from l_filer.ui.icons import render_icon
 
@@ -57,6 +60,17 @@ def load_layout(config: Config) -> dict:
     return prefs
 
 
+def load_sidebar_prefs(config: Config) -> tuple[list[str], set[str]]:
+    saved = config.get("sidebar", {})
+    if not isinstance(saved, dict):
+        saved = {}
+    raw_order = saved.get("order")
+    raw_pinned = saved.get("pinned")
+    order = [i for i in raw_order if isinstance(i, str)] if isinstance(raw_order, list) else []
+    pinned = {i for i in raw_pinned if isinstance(i, str)} if isinstance(raw_pinned, list) else set()
+    return order, pinned
+
+
 class MainWindow(QMainWindow):
     def __init__(self, manager: ModuleManager, themes: ThemeManager, config: Config) -> None:
         super().__init__()
@@ -64,6 +78,7 @@ class MainWindow(QMainWindow):
         self.themes = themes
         self.config = config
         self._layout_prefs = load_layout(config)
+        self._order, self._pinned = load_sidebar_prefs(config)
         self._widgets: dict[str, QWidget] = {}
         self._wheel_delta = 0
 
@@ -72,6 +87,13 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
 
         self.sidebar = QListWidget()
+        self.sidebar.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.sidebar.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sidebar.customContextMenuRequested.connect(self._show_sidebar_menu)
+        self.sidebar.model().rowsMoved.connect(
+            lambda *_args: QTimer.singleShot(0, self._on_reordered)
+        )
         self.stack = QStackedWidget()
 
         self.placeholder = QLabel("Aucun module actif.\nParamètres → Gérer les modules…")
@@ -237,6 +259,8 @@ class MainWindow(QMainWindow):
 
     def _reset_layout(self) -> None:
         self._layout_prefs = dict(DEFAULT_LAYOUT)
+        self._order = []
+        self._pinned = set()
         for action, checked in (
             (self.toggle_sidebar_action, True),
             (self.right_action, False),
@@ -248,6 +272,7 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar()
         self._apply_layout()
         self._save_layout()
+        self._save_sidebar_prefs()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._remember_width()
@@ -291,12 +316,59 @@ class MainWindow(QMainWindow):
                 f"Activation impossible : {', '.join(failed)} (voir les logs)", 6000
             )
 
+    # --- ordre et favoris ---------------------------------------------------
+
+    def _displayed_ids(self) -> list[str]:
+        return [self.sidebar.item(i).data(MODULE_ID_ROLE) for i in range(self.sidebar.count())]
+
+    def _save_sidebar_prefs(self) -> None:
+        self.config.set("sidebar", {"order": self._order, "pinned": sorted(self._pinned)})
+
+    def _store_order(self, displayed: list[str]) -> None:
+        """Mémorise l'ordre affiché ; les modules désactivés gardent leur place à la suite."""
+        rest = [module_id for module_id in self._order if module_id not in displayed]
+        self._order = displayed + rest
+        self._save_sidebar_prefs()
+        self._refresh_sidebar()
+
+    def _on_reordered(self) -> None:
+        """Appelé après un glisser-déposer : on remonte les épinglés et on sauvegarde."""
+        self._store_order(normalize(self._displayed_ids(), self._pinned))
+
+    def _toggle_pin(self, module_id: str) -> None:
+        if module_id in self._pinned:
+            self._pinned.discard(module_id)
+        else:
+            self._pinned.add(module_id)
+        self._store_order(sort_ids(self._displayed_ids(), self._displayed_ids(), self._pinned))
+
+    def _move_module(self, module_id: str, delta: int) -> None:
+        self._store_order(move_id(self._displayed_ids(), module_id, delta, self._pinned))
+
+    def _show_sidebar_menu(self, pos) -> None:
+        item = self.sidebar.itemAt(pos)
+        if item is None:
+            return
+        module_id = item.data(MODULE_ID_ROLE)
+        menu = QMenu(self)
+        pin_text = "Désépingler" if module_id in self._pinned else "Épingler en haut"
+        menu.addAction(pin_text).triggered.connect(lambda *_args: self._toggle_pin(module_id))
+        menu.addAction("Monter").triggered.connect(lambda *_args: self._move_module(module_id, -1))
+        menu.addAction("Descendre").triggered.connect(lambda *_args: self._move_module(module_id, 1))
+        menu.exec(self.sidebar.viewport().mapToGlobal(pos))
+
+    # --- barre latérale -----------------------------------------------------
+
     def _make_item(self, module: BaseModule) -> QListWidgetItem:
         icons_only = self._layout_prefs["sidebar_icons_only"]
-        item = QListWidgetItem("" if icons_only else module.info.name)
+        name = module.info.name
+        pinned = module.info.id in self._pinned
+        label = f"★ {name}" if pinned else name
+        item = QListWidgetItem("" if icons_only else label)
         item.setData(MODULE_ID_ROLE, module.info.id)
-        item.setToolTip(f"{module.info.name}\n{module.info.description}".strip())
-        item.setIcon(render_icon(module.icon_path(), module.info.name, self.themes.global_tokens()))
+        title = f"{name} (épinglé)" if pinned else name
+        item.setToolTip(f"{title}\n{module.info.description}".strip())
+        item.setIcon(render_icon(module.icon_path(), name, self.themes.global_tokens()))
         if icons_only:
             item.setSizeHint(QSize(40, 44))
         return item
@@ -313,15 +385,16 @@ class MainWindow(QMainWindow):
     def _refresh_sidebar(self) -> None:
         current = self.sidebar.currentItem()
         current_id = current.data(MODULE_ID_ROLE) if current else None
+        enabled = {
+            m.info.id: m for m in self.manager.modules if self.manager.is_enabled(m.info.id)
+        }
 
         self.sidebar.blockSignals(True)
         self.sidebar.clear()
         row_to_select = 0
-        for module in self.manager.modules:
-            if not self.manager.is_enabled(module.info.id):
-                continue
-            self.sidebar.addItem(self._make_item(module))
-            if module.info.id == current_id:
+        for module_id in sort_ids(enabled, self._order, self._pinned):
+            self.sidebar.addItem(self._make_item(enabled[module_id]))
+            if module_id == current_id:
                 row_to_select = self.sidebar.count() - 1
         self.sidebar.blockSignals(False)
 
