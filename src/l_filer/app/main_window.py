@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QByteArray,
+    QEvent,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QAction, QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QDialog,
+    QGraphicsOpacityEffect,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -20,10 +29,12 @@ from PySide6.QtWidgets import (
 
 from l_filer.app.appearance_dialog import AppearanceDialog
 from l_filer.app.modules_dialog import ModulesDialog
+from l_filer.app.shortcuts_dialog import ShortcutsDialog
 from l_filer.core.config import Config
 from l_filer.core.module_interface import BaseModule
 from l_filer.core.module_manager import ModuleManager
 from l_filer.core.ordering import move_id, normalize, sort_ids
+from l_filer.core.shortcuts import ShortcutManager
 from l_filer.core.theme import ThemeManager
 from l_filer.ui.icons import render_icon
 
@@ -36,11 +47,13 @@ DEFAULT_LAYOUT = {
     "sidebar_visible": True,
     "sidebar_width": 220,
     "sidebar_icons_only": False,
+    "animations": True,
 }
 SIDEBAR_MIN_WIDTH = 140
 SIDEBAR_MAX_WIDTH = 500
 ICON_STRIP_WIDTH = 60
 WHEEL_NOTCH = 120  # une "encoche" de molette
+FADE_MS = 150  # durée du fondu entre deux modules
 
 
 def load_layout(config: Config) -> dict:
@@ -52,6 +65,7 @@ def load_layout(config: Config) -> dict:
         prefs["sidebar_side"] = "left"
     prefs["sidebar_visible"] = bool(prefs["sidebar_visible"])
     prefs["sidebar_icons_only"] = bool(prefs["sidebar_icons_only"])
+    prefs["animations"] = bool(prefs["animations"])
     try:
         width = int(prefs["sidebar_width"])
     except (TypeError, ValueError):
@@ -84,6 +98,7 @@ class MainWindow(QMainWindow):
         self.manager = manager
         self.themes = themes
         self.config = config
+        self.shortcuts = ShortcutManager(config)
         self._layout_prefs = load_layout(config)
         self._order, self._pinned = load_sidebar_prefs(config)
         self._disabled = load_disabled(config)
@@ -138,8 +153,8 @@ class MainWindow(QMainWindow):
         self.toggle_sidebar_action = QAction("Barre latérale", self)
         self.toggle_sidebar_action.setCheckable(True)
         self.toggle_sidebar_action.setChecked(self._layout_prefs["sidebar_visible"])
-        self.toggle_sidebar_action.setShortcut(QKeySequence("Ctrl+B"))
         self.toggle_sidebar_action.toggled.connect(self._set_sidebar_visible)
+        self.shortcuts.bind("toggle_sidebar", self.toggle_sidebar_action)
         view_menu.addAction(self.toggle_sidebar_action)
 
         self.right_action = QAction("Barre latérale à droite", self)
@@ -152,23 +167,31 @@ class MainWindow(QMainWindow):
         self.icons_action.setCheckable(True)
         self.icons_action.setChecked(self._layout_prefs["sidebar_icons_only"])
         self.icons_action.toggled.connect(self._set_icons_only)
+        self.shortcuts.bind("toggle_icons_only", self.icons_action)
         view_menu.addAction(self.icons_action)
+
+        self.animations_action = QAction("Animations", self)
+        self.animations_action.setCheckable(True)
+        self.animations_action.setChecked(self._layout_prefs["animations"])
+        self.animations_action.toggled.connect(self._set_animations)
+        self.shortcuts.bind("toggle_animations", self.animations_action)
+        view_menu.addAction(self.animations_action)
 
         view_menu.addSeparator()
 
         zoom_in = QAction("Agrandir l'interface", self)
-        zoom_in.setShortcuts([QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")])
         zoom_in.triggered.connect(lambda *_args: self.themes.zoom(1))
+        self.shortcuts.bind("zoom_in", zoom_in)
         view_menu.addAction(zoom_in)
 
         zoom_out = QAction("Réduire l'interface", self)
-        zoom_out.setShortcut(QKeySequence("Ctrl+-"))
         zoom_out.triggered.connect(lambda *_args: self.themes.zoom(-1))
+        self.shortcuts.bind("zoom_out", zoom_out)
         view_menu.addAction(zoom_out)
 
         zoom_reset = QAction("Taille normale", self)
-        zoom_reset.setShortcut(QKeySequence("Ctrl+0"))
         zoom_reset.triggered.connect(lambda *_args: self.themes.reset_zoom())
+        self.shortcuts.bind("zoom_reset", zoom_reset)
         view_menu.addAction(zoom_reset)
 
         view_menu.addSeparator()
@@ -179,14 +202,19 @@ class MainWindow(QMainWindow):
         settings_menu = self.menuBar().addMenu("Paramètres")
 
         modules_action = QAction("Gérer les modules…", self)
-        modules_action.setShortcut(QKeySequence("Ctrl+M"))
         modules_action.triggered.connect(self._open_modules_dialog)
+        self.shortcuts.bind("open_modules", modules_action)
         settings_menu.addAction(modules_action)
 
         appearance_action = QAction("Apparence…", self)
-        appearance_action.setShortcut(QKeySequence("Ctrl+T"))
         appearance_action.triggered.connect(self._open_appearance_dialog)
+        self.shortcuts.bind("open_appearance", appearance_action)
         settings_menu.addAction(appearance_action)
+
+        shortcuts_action = QAction("Raccourcis clavier…", self)
+        shortcuts_action.triggered.connect(self._open_shortcuts_dialog)
+        self.shortcuts.bind("open_shortcuts", shortcuts_action)
+        settings_menu.addAction(shortcuts_action)
 
     # --- zoom Ctrl+molette --------------------------------------------------
 
@@ -266,6 +294,10 @@ class MainWindow(QMainWindow):
         self._apply_layout()
         self._save_layout()
 
+    def _set_animations(self, enabled: bool) -> None:
+        self._layout_prefs["animations"] = enabled
+        self._save_layout()
+
     def _reset_layout(self) -> None:
         self._layout_prefs = dict(DEFAULT_LAYOUT)
         self._order = []
@@ -274,6 +306,7 @@ class MainWindow(QMainWindow):
             (self.toggle_sidebar_action, True),
             (self.right_action, False),
             (self.icons_action, False),
+            (self.animations_action, True),
         ):
             action.blockSignals(True)
             action.setChecked(checked)
@@ -303,6 +336,9 @@ class MainWindow(QMainWindow):
             if self.manager.is_enabled(m.info.id)
         }
         AppearanceDialog(self.themes, names, self).exec()
+
+    def _open_shortcuts_dialog(self) -> None:
+        ShortcutsDialog(self.shortcuts, self).exec()
 
     # --- modules ------------------------------------------------------------
 
@@ -435,8 +471,24 @@ class MainWindow(QMainWindow):
         return widget
 
     def _show_module(self, module_id: str) -> None:
-        widget = self._ensure_widget(module_id)
-        self.stack.setCurrentWidget(widget or self.placeholder)
+        widget = self._ensure_widget(module_id) or self.placeholder
+        changed = widget is not self.stack.currentWidget()
+        self.stack.setCurrentWidget(widget)
+        if changed and self._layout_prefs["animations"]:
+            self._fade_in(widget)
+
+    def _fade_in(self, widget: QWidget) -> None:
+        """Fondu court à l'apparition d'un module ; l'effet est retiré à la fin."""
+        for old in widget.findChildren(QPropertyAnimation):
+            old.stop()
+        effect = QGraphicsOpacityEffect(widget)
+        widget.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", widget)
+        animation.setDuration(FADE_MS)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.finished.connect(lambda: widget.setGraphicsEffect(None))
+        animation.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def _on_selection(self, current: QListWidgetItem | None, _previous) -> None:
         if current is not None:
