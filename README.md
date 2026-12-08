@@ -39,10 +39,9 @@ Prérequis : Python 3.10 ou plus récent et Git.
 
 Clonez le dépôt puis installez le projet dans un environnement virtuel :
 
-'''bash
 git clone https://github.com/nath89-52/L-Filer.git
 cd L-Filer
-'''
+
 python -m venv .venv
 
 Activez l'environnement virtuel :
